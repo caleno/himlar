@@ -20,6 +20,104 @@ Upstream docs:
 
 Our console fork: <https://github.com/caleno/skyline-console>
 
+## Moving parts, requirements and change surface
+
+Written for review: what this adds, what it needs from outside, how the
+secrets are handled, and what can move under us later.
+
+### What gets installed and run
+
+| part | comes from | pinned by | runs as | listens on |
+| --- | --- | --- | --- | --- |
+| `skyline-apiserver` | pypi | `==8.0.0` in hiera | `skyline` (gunicorn, 4 workers) | `127.0.0.1:28000` |
+| `skyline-console` | wheel built from our fork | sha256 of the wheel file | nothing - static files only | - |
+| `python3.11` | el9 AppStream | distro | - | - |
+| `nginx` | el9 AppStream | distro | `nginx` | `<public1>:443`, `:80` redirect |
+| virtualenv | built on the node | `/opt/skyline` | - | - |
+
+Nothing is fetched at runtime: the api server talks only to keystone and the
+other openstack APIs, and the console is bytes on disk. The only network
+fetch is `pip` during a puppet run that installs or replaces a wheel.
+
+### New files vs files already in the tree
+
+29 files, ~2084 insertions. 20 are new and skyline-only (the profile, four
+templates, the login image, the hieradata, the provision directory) - they do
+nothing until a node gets the `skyline` role.
+
+Nine files that already existed are touched, all additive:
+
+| file | what is added | effect without a skyline node |
+| --- | --- | --- |
+| `hieradata/common/common.yaml` | 4 address variables, 2 mgmt DNS host entries | inert |
+| `hieradata/common/modules/keystone.yaml` | 3 `trusted_dashboards` urls | keystone will redirect to those hostnames after websso |
+| `hieradata/common/roles/db-regional.yaml` | `skyline` + `skyline-mgmt` databases, granted to trp `.52`/`.53` | two unused databases exist |
+| `hieradata/common/roles/identity.yaml` | `skyline` keystone user with `admin` in the service project; `member` and `reader` roles | **a real credential with admin in `services` exists before anything uses it** |
+| `nodes.yaml` | `skyline` in the default vagrant nodeset | **every `vagrant up` builds one more vm** |
+| `provision/dataporten/setup.sh` | grants `member`/`reader` to the federated demo group | changes dev environments on next run |
+| `tests/01-demo-create-user-and-project.sh` | grants `member`/`reader` to the demo user | same |
+| `hieradata/{vagrant,local1,local2,local3}/common.yaml` | three development passwords | dev only |
+| `.gitignore` | `/provision/skyline/dist/` | none |
+
+The two in bold are the ones worth a decision rather than a nod. Dropping the
+`nodes.yaml` entry (and letting people opt in via `nodes.yaml.local`) and
+deferring the keystone user until the first skyline node is deployed are both
+one-line changes if that is preferred.
+
+### What it needs provided
+
+| requirement | where it comes from | if missing |
+| --- | --- | --- |
+| `skyline_api_password` | secrets repo | api server authenticates with an empty password; every login fails at the token exchange |
+| `skyline_db_password` | secrets repo | db sync fails, service does not start |
+| `skyline_secret_key` | secrets repo | session cookies signed with a predictable key |
+| console wheel | built by `build-console.sh`, published to the package repo | puppet's pip step fails |
+| DNS + TLS cert per address | location hieradata, cert in `/etc/pki/tls` | nginx refuses to start |
+| `member`/`reader` on the user group | himlarcli, **outside this repo** | login works, every list page returns 403 |
+| puppet run order | identity and db-regional before the skyline node | db sync and login fail until they have run |
+
+### How the secrets are handled
+
+* No real secret is in this repo. `hieradata/{vagrant,local*}/common.yaml`
+  carry throwaway development values only; production values live in the
+  secrets repo, which is gitignored here.
+* `/etc/skyline/skyline.yaml` is the only file holding a secret. It is
+  `0640 skyline:skyline` inside a `0750` directory, and the file resource
+  sets `show_diff => false`, so the password and the signing key never appear
+  in puppet's output, reports or logs.
+* `gunicorn.py`, the systemd unit, `nginx.conf` and the policy files hold no
+  secrets and are world-readable.
+* One secret per purpose, used once: `skyline_api_password` feeds both the
+  keystone user and `system_user_password`, so the account and the config
+  cannot drift apart.
+* The database grants are host-scoped to the node's trp address, not `%`.
+* The api server binds `127.0.0.1` only. nginx is the sole public listener,
+  and the firewall opens 80/443 to the same networks as the horizon node.
+* The system user holds `admin` in the `services` project, not system scope.
+  That is what the upstream install guide prescribes, and it is used for
+  catalog, project, domain and neutron-extension reads plus the token
+  exchange - see "The system user".
+
+### What can change under us
+
+| moving part | how it changes | what to do about it |
+| --- | --- | --- |
+| apiserver release | we pin `8.0.0`; upstream moves | bump deliberately, then re-run the policy check - a release can add or re-word rules |
+| skyline's bundled policy rules | change between releases | re-audit our overrides; this is how `add_image` and the designate recordset rules were found |
+| our console fork | rebasing on upstream | `nrec-console.patch` may conflict; re-apply and regenerate |
+| console build version | pbr derives it from git | pinned to `8.0.0.post1`; the wheel checksum, not the version, triggers reinstall |
+| `python3.11` in el9 | distro lifecycle | the profile takes `python_package` as a parameter, so moving to 3.12 is a hiera change |
+| nginx proxy locations | must match the catalog | keep `proxy_endpoints` and `service_mapping` in step when a service is added |
+| `sso_identity_providers` | exists in newer apiservers, not 8.0.0 | closer fit for the Feide button than `sso_protocols`; revisit when the apiserver moves |
+| `enforce_new_defaults` | false today, mirroring our services | granting `member`/`reader` is the prerequisite for flipping both |
+
+### Backing it out
+
+Remove the `skyline` role from the nodes and the entry in `nodes.yaml`.
+Everything else is additive and inert, with the three exceptions noted above:
+the keystone user, the two databases and the `trusted_dashboards` urls remain
+until removed explicitly.
+
 ## How it hangs together
 
 Skyline is two pieces:
