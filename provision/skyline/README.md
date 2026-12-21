@@ -39,6 +39,44 @@ Nothing is fetched at runtime: the api server talks only to keystone and the
 other openstack APIs, and the console is bytes on disk. The only network
 fetch is `pip` during a puppet run that installs or replaces a wheel.
 
+Where each piece comes from, and what pins it:
+
+```mermaid
+flowchart LR
+    subgraph offnode["Built off-node, once per console change"]
+        direction TB
+        fork["caleno/skyline-console"] --> bld["build-console.sh"]
+        patch["nrec-console.patch"] --> bld
+        logos["NREC logos and<br/>front image"] --> bld
+        bld --> wheel["console wheel<br/>8.0.0.post1"]
+    end
+
+    hiera["profile::openstack::skyline<br/>and its hieradata"]
+    pypi["PyPI<br/>skyline-apiserver 8.0.0"]
+    rpm["el9 AppStream<br/>python3.11, nginx"]
+    sec["Secrets repo<br/>api password, db password,<br/>secret key"]
+    tls["TLS cert and DNS<br/>per location"]
+
+    subgraph onnode["Written on the skyline node"]
+        direction TB
+        venv["/opt/skyline<br/>virtualenv"]
+        conf["skyline.yaml<br/>0640, show_diff false"]
+        pol["policy/*.yaml"]
+        unit["systemd unit"]
+        ngx["nginx.conf"]
+    end
+
+    wheel -- "pinned by sha256" --> venv
+    pypi -- "pinned by version" --> venv
+    rpm --> venv
+    hiera --> conf
+    hiera --> pol
+    hiera --> unit
+    hiera --> ngx
+    sec --> conf
+    tls --> ngx
+```
+
 ### New files vs files already in the tree
 
 29 files, ~2084 insertions. 20 are new and skyline-only (the profile, four
@@ -129,6 +167,25 @@ Skyline is two pieces:
 * **skyline-console** — a static javascript bundle, shipped as a python wheel
   and served by nginx. nginx also reverse proxies every openstack API under
   `/api/openstack/<region>/<service>/`.
+
+```mermaid
+flowchart LR
+    browser(["Browser"])
+    nginx["nginx<br/>public address :443<br/>:80 redirects"]
+    static["console static files<br/>served out of the venv"]
+    api["skyline-apiserver<br/>gunicorn, 127.0.0.1:28000"]
+    apis["Nova, Glance, Neutron,<br/>Cinder, Swift, Designate"]
+    ks["Keystone"]
+    db[("MariaDB on db-regional<br/>revoked tokens")]
+
+    browser -- https --> nginx
+    nginx -- "/" --> static
+    nginx -- "/api/openstack/skyline/" --> api
+    nginx -- "/api/openstack/REGION/SERVICE/" --> apis
+    api -- "login, token exchange,<br/>projects, domains, catalog" --> ks
+    api -- session revocation --> db
+    api -. "policy answers gate<br/>menus and buttons" .-> browser
+```
 
 The profile manages, on the skyline node:
 
