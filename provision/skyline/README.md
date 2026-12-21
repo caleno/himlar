@@ -461,7 +461,10 @@ the same four partner logos, at the same heights, as horizon's
 `_login_form_footer.html`.
 
 The build host needs node 16 (lts/gallium) and yarn, which is why this is not
-done on the skyline node itself.
+done on the skyline node itself. It also builds on newer node with
+`NODE_OPTIONS=--openssl-legacy-provider` (webpack 4 uses an md4 hash that
+OpenSSL 3 refuses by default), but node 16 is what the build is specified
+against, so prefer it for anything you intend to ship.
 
 When the fork moves, the patch may stop applying - it did once already, when
 upstream reformatted the destructuring in `updateMenuItemByAllowed` and added
