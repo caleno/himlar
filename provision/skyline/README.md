@@ -485,17 +485,36 @@ cp /tmp/skyline-build/skyline-console/dist/*.whl provision/skyline/dist/
 vagrant up vagrant-skyline-01
 ```
 
-Check the wheel file name *and* version match
-`profile::openstack::skyline::wheels` in
-`hieradata/vagrant/roles/skyline.yaml` (they both change on every build, see
-above), then browse to
-<https://skyline.iaas.intern/> (vagrant's `domain_frontend`). Log in with a
-local keystone user, vagrant has no dataporten so `sso_enabled` is false
-there.
+The wheel file name is stable across builds (the script pins `PBR_VERSION`),
+so `hieradata/vagrant/roles/skyline.yaml` needs no edit per rebuild - puppet
+notices a new build from the wheel checksum. Then browse to
+<https://skyline.iaas.intern/> (vagrant's `domain_frontend`), resolved to
+`192.168.0.253` by the dns record in `hieradata/vagrant/common.yaml`.
 
-It depends on `vagrant-identity-01` (creates the skyline service user) and
-`vagrant-db-regional-01` (creates the database), so bring those up first if
-you are starting from scratch.
+It depends on `vagrant-identity-01` (creates the skyline service user and the
+`member`/`reader` roles) and `vagrant-db-regional-01` (creates the database),
+so bring those up first if you are starting from scratch.
+
+Logging in:
+
+* `sso_enabled` is **true** in the vagrant hieradata, so the login page offers
+  dataporten. For a local keystone user instead, set it back to false, or
+  follow `provision/dataporten/` to make the Feide path work - and check
+  `sso_protocols` against what keystone actually registered.
+* The user needs `reader` to list anything and `member` to create anything.
+  `tests/01-demo-create-user-and-project.sh` grants all three now; an
+  environment built before that change has a `demo` user with `user` only,
+  and every list page will answer 403 until you re-run the script or grant
+  the roles by hand.
+
+Re-running puppet on an **existing** skyline node after this change does two
+things worth knowing: pip replaces the api server with 8.0.1, and the db sync
+then applies the migration 8.0.1 added. The old `creates` stamp would have
+skipped it; the revision guard does not. Watch for
+
+```
+Running upgrade 000 -> 001, add primary keys to skyline tables
+```
 
 Useful on the node:
 
