@@ -25,8 +25,8 @@ profile::openstack::skyline::allow_from_network:
 # Leave the apiserver on pypi unless you build that as well.
 profile::openstack::skyline::wheels:
   skyline-apiserver:
-    source:  'skyline-apiserver==8.0.0'
-    version: '8.0.0'
+    source:  'skyline-apiserver==8.0.1'
+    version: '8.0.1'
   skyline-console:
     source:  '/opt/himlar/provision/skyline/dist/skyline_console-8.0.0.post1-py3-none-any.whl'
 

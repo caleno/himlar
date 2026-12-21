@@ -29,7 +29,7 @@ secrets are handled, and what can move under us later.
 
 | part | comes from | pinned by | runs as | listens on |
 | --- | --- | --- | --- | --- |
-| `skyline-apiserver` | pypi | `==8.0.0` in hiera | `skyline` (gunicorn, 4 workers) | `127.0.0.1:28000` |
+| `skyline-apiserver` | pypi | `==8.0.1` in hiera | `skyline` (gunicorn, 4 workers) | `127.0.0.1:28000` |
 | `skyline-console` | wheel built from our fork | sha256 of the wheel file | nothing - static files only | - |
 | `python3.11` | el9 AppStream | distro | - | - |
 | `nginx` | el9 AppStream | distro | `nginx` | `<public1>:443`, `:80` redirect |
@@ -52,7 +52,7 @@ flowchart LR
     end
 
     hiera["profile::openstack::skyline<br/>and its hieradata"]
-    pypi["PyPI<br/>skyline-apiserver 8.0.0"]
+    pypi["PyPI<br/>skyline-apiserver 8.0.1"]
     rpm["el9 AppStream<br/>python3.11, nginx"]
     sec["Secrets repo<br/>api password, db password,<br/>secret key"]
     tls["TLS cert and DNS<br/>per location"]
@@ -140,14 +140,56 @@ one-line changes if that is preferred.
 
 | moving part | how it changes | what to do about it |
 | --- | --- | --- |
-| apiserver release | we pin `8.0.0`; upstream moves | bump deliberately, then re-run the policy check - a release can add or re-word rules |
+| apiserver release | we pin `8.0.1`; upstream moves | bump deliberately, then re-run the policy check - a release can add or re-word rules, and may add a migration |
 | skyline's bundled policy rules | change between releases | re-audit our overrides; this is how `add_image` and the designate recordset rules were found |
 | our console fork | rebasing on upstream | `nrec-console.patch` may conflict; re-apply and regenerate |
 | console build version | pbr derives it from git | pinned to `8.0.0.post1`; the wheel checksum, not the version, triggers reinstall |
 | `python3.11` in el9 | distro lifecycle | the profile takes `python_package` as a parameter, so moving to 3.12 is a hiera change |
 | nginx proxy locations | must match the catalog | keep `proxy_endpoints` and `service_mapping` in step when a service is added |
-| `sso_identity_providers` | exists in newer apiservers, not 8.0.0 | closer fit for the Feide button than `sso_protocols`; revisit when the apiserver moves |
+| `sso_identity_providers` | exists in newer apiservers, not 8.0.1 | closer fit for the Feide button than `sso_protocols`; revisit when the apiserver moves |
 | `enforce_new_defaults` | false today, mirroring our services | granting `member`/`reader` is the prerequisite for flipping both |
+
+### Where we sit in upstream's release series
+
+`8.0.x` is the 2025.1 series, which upstream now carries as
+`unmaintained/2025.1`; the maintained branches are `stable/2025.2` (the `9.0.x`
+tags) and later. We pin `8.0.1`, the last release in our series.
+
+That leaves one inconsistency worth a decision before this goes much further:
+the console is built from our fork of **master**, which is several series ahead
+of an `8.0.x` api server. It works - every api the console calls exists in
+8.0.1, and the policy rules our overrides name are all still registered - but
+it is not a pairing upstream tests. The tidy options are to base the fork on
+`unmaintained/2025.1` to match the api server, or to move both to a maintained
+series. Neither belongs in this PR.
+
+### What 8.0.1 brought us
+
+Taken deliberately, not as a drive-by bump. It is the same series, so no new
+dependencies and no behaviour changes beyond fixes:
+
+* **security** - `/api/v1/query` and `/api/v1/query_range` pass a PromQL
+  expression straight to Prometheus. Before 8.0.1 any authenticated user could
+  call them; the results were filtered by their `project_id` label, but the
+  caller writes the expression and can rewrite that label. They are now
+  restricted to `system_admin_roles` / `system_reader_roles`. We never set
+  `prometheus_endpoint`, so it stays at the `http://localhost:9091` default and
+  there is nothing behind it on our nodes - but the endpoint was reachable, and
+  this closes it. (LP#2172655)
+* **a database migration** - primary keys on `revoked_token` and `settings`,
+  for MySQL/Percona deployments that require them for DML. This is what made
+  the old `creates`-stamp guard on the db sync a bug: see above.
+* glance fixes that matter to a multi-region install - the image endpoint was
+  resolved in the wrong region, and image filters were silently dropped so
+  every request listed all images visible to the service user. (LP#2165992)
+* orphaned projects no longer raise a `KeyError` in resource listings.
+  (LP#2153555)
+
+Checked against 8.0.1 before bumping: the migration chain applies on a fresh
+database and on one left at the 8.0.0 revision; all 17 everyday user actions
+are still allowed and all 8 intended denials still denied with
+`user + member + reader`; and every rule our policy files override is still
+registered by the release.
 
 ### Backing it out
 
@@ -212,8 +254,8 @@ Wheels are declared in `profile::openstack::skyline::wheels`:
 ```yaml
 profile::openstack::skyline::wheels:
   skyline-apiserver:
-    source:  'skyline-apiserver==8.0.0'    # pypi name, url or local path
-    version: '8.0.0'                       # drop to stop checking the version
+    source:  'skyline-apiserver==8.0.1'    # pypi name, url or local path
+    version: '8.0.1'                       # drop to stop checking the version
   skyline-console:
     source:  'https://repo.example/skyline_console-8.0.0-py3-none-any.whl'
     version: '8.0.0'
@@ -421,8 +463,13 @@ the same four partner logos, at the same heights, as horizon's
 The build host needs node 16 (lts/gallium) and yarn, which is why this is not
 done on the skyline node itself.
 
-When rebasing the fork on a new upstream release, re-apply the patch by hand
-if it conflicts and regenerate it with `git diff > nrec-console.patch`.
+When the fork moves, the patch may stop applying - it did once already, when
+upstream reformatted the destructuring in `updateMenuItemByAllowed` and added
+`domainManager` to it. `git apply --3way` resolves most of it; fix whatever is
+left by hand, keeping upstream's version of the surrounding code, then
+regenerate with `git diff > nrec-console.patch` and check it against a clean
+clone (`git apply --check`), because a 3-way apply leaves the index mid-merge
+and makes an in-place check meaningless.
 
 ## Trying it in vagrant
 
@@ -484,10 +531,10 @@ Four things are skyline specific:
    404 rather than a fallback to something sensible.
 3. **`sso_enabled`** is false in the vagrant hieradata so local keystone
    logins keep working. Flip it (and `sso_protocols`) when testing dataporten.
-   Newer api servers than the 8.0.0 we pin also have `sso_identity_providers`,
+   Newer api servers than the 8.0.1 we pin also have `sso_identity_providers`,
    which takes a `name`/`protocol`/`label` per provider and is a closer match
    for horizon's `websso_choices` + `websso_idp_mapping` (a labelled "Feide"
-   button rather than a generic protocol one). It does not exist in 8.0.0, so
+   button rather than a generic protocol one). It does not exist in 8.0.1, so
    `sso_protocols` is the only lever until the apiserver moves.
 4. **The browser needs to resolve the skyline host**, same as the howto's
    `/etc/hosts` entries for the horizon and access nodes.

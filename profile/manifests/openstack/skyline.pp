@@ -215,11 +215,19 @@ class profile::openstack::skyline (
       before      => Service['skyline-apiserver'],
     }
 
-    # Populate the skyline database. Only needed once, and only when we use
-    # a real database backend (the regional MariaDB). Upstream runs this as
+    # Populate and migrate the skyline database. Upstream runs this as
     # "make db_sync" from a source checkout, we ship the alembic config
     # ourselves instead (script_location is a package path, not a directory).
+    #
+    # The guard compares the revision the database is at with the revision the
+    # installed package ships, so a release that adds a migration is applied on
+    # the next run. 8.0.1 adds one - primary keys on revoked_token and settings
+    # - which the old "creates" stamp would have skipped forever.
     if $manage_db_sync {
+      $alembic = "${bin_dir_real}/alembic -c ${config_dir}/alembic.ini"
+      $rev     = "awk 'NF{print \$1}' | tail -1"
+      $at_head = "test \"\$(${alembic} current 2>/dev/null | ${rev})\" = \"\$(${alembic} heads 2>/dev/null | ${rev})\""
+
       file { "${config_dir}/alembic.ini":
         ensure  => file,
         owner   => $user,
@@ -229,11 +237,12 @@ class profile::openstack::skyline (
         require => File[$config_dir],
       } ->
       exec { 'skyline db sync':
-        command     => "${bin_dir_real}/alembic -c ${config_dir}/alembic.ini upgrade head && touch ${run_dir}/.db_sync",
+        command     => "${alembic} upgrade head",
+        unless      => $at_head,
         path        => [$bin_dir_real, '/usr/bin', '/bin'],
         user        => 'root',
+        provider    => 'shell',
         environment => ["OS_CONFIG_DIR=${config_dir}"],
-        creates     => "${run_dir}/.db_sync",
         require     => File["${config_dir}/skyline.yaml"],
         before      => Service['skyline-apiserver'],
       }

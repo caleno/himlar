@@ -54,11 +54,11 @@ profile::openstack::skyline::python_package: 'python3.11'
 profile::openstack::skyline::venv_dir:       '/opt/skyline'
 profile::openstack::skyline::wheels:
   skyline-apiserver:
-    source:  'skyline-apiserver==8.0.0'
-    version: '8.0.0'
+    source:  'skyline-apiserver==8.0.1'
+    version: '8.0.1'
   skyline-console:
     source:  'skyline-console==8.0.0'
-    version: '8.0.0'
+    version: '8.0.1'
 
 #---------------------------------------------------------------------
 # Reverse proxy (nginx -> openstack apis)
