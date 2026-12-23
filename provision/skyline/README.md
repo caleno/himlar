@@ -498,6 +498,32 @@ It depends on `vagrant-identity-01` (creates the skyline service user and the
 `member`/`reader` roles) and `vagrant-db-regional-01` (creates the database),
 so bring those up first if you are starting from scratch.
 
+The name is `skyline.iaas.intern`, from `domain_frontend` - not
+`skyline.vagrant.iaas.intern`, which is `domain_public`. Horizon is
+`dashboard.iaas.intern` for the same reason.
+
+**`SEC_ERROR_BAD_SIGNATURE` in the browser is usually the browser, not the
+node.** Our leaves are signed by the intermediate in `provision/ca`, and that
+CA is generated per host and gitignored - so regenerating it leaves your
+browser trusting a root whose key no longer matches, and every himlar vhost
+reports a bad signature at once. Delete the old NREC/himlar root under
+Firefox's Authorities and re-import `provision/ca/certs/ca.cert.pem`. Worth
+checking before chasing the node, because it looks identical to a broken
+chain: if horizon is broken too, it is not the dashboard you just deployed. On
+the node itself, the chain is fine when
+
+```
+openssl verify -CAfile /etc/pki/tls/certs/cachain.pem \
+  /etc/pki/tls/certs/skyline.iaas.intern.cert.pem
+```
+
+prints OK and the server sends two certificates:
+
+```
+openssl s_client -connect skyline.iaas.intern:443 \
+  -servername skyline.iaas.intern </dev/null 2>/dev/null | grep -c 'BEGIN CERTIFICATE'
+```
+
 Logging in:
 
 * `sso_enabled` is **true** in the vagrant hieradata, so the login page offers
